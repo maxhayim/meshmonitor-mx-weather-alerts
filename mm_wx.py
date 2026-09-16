@@ -21,6 +21,11 @@ B) Auto Responder (on-demand)
 Deployment note:
 - Uses Python standard library only (no pip deps). Works in locked-down containers (PEP 668 safe).
 
+v1.0.5 changes:
+- Added WX_LOCATION_LABEL: every alert header (summary, detail, NEW/UPDATED/CLEARED bulletins, help,
+  on-demand fetch errors) now shows a human-readable location so alerts are self-identifying on a
+  shared mesh channel or across multiple WX deployments.
+
 v1.0.4 changes:
 - Fixed alert sort order: alerts now rank by actual NWS severity (Extreme > Severe > Moderate > Minor > Unknown)
   instead of alphabetical order, so "!wx detail N" numbering matches true urgency.
@@ -47,7 +52,7 @@ from urllib.error import URLError, HTTPError
 # VERSION
 # =========================
 
-WX_VERSION = "v1.0.4"
+WX_VERSION = "v1.0.5"
 
 
 # =========================
@@ -56,6 +61,11 @@ WX_VERSION = "v1.0.4"
 
 WX_LAT = 25.7617
 WX_LON = -80.1918
+
+# Human-readable location shown in every alert header (city, place, or zip code).
+# Alerts otherwise show no location context, which is confusing on a shared mesh
+# channel or when running multiple WX instances for different areas.
+WX_LOCATION_LABEL = "Miami, FL"
 
 # Allow severities. Set to empty set() to allow all.
 WX_SEVERITIES_ALLOW = {"Extreme", "Severe", "Moderate"}
@@ -290,7 +300,7 @@ def save_state(path: str, state: Dict[str, Any]) -> None:
 
 def format_help() -> str:
     return "\n".join([
-        f"WX HELP ({WX_VERSION})",
+        f"WX HELP ({WX_VERSION}) — {WX_LOCATION_LABEL}",
         "!wx              -> summary of active alerts",
         "!wx detail <N>   -> detailed bulletin for alert N",
         "!wx help         -> this help",
@@ -300,9 +310,9 @@ def format_help() -> str:
 
 def format_summary(alerts: List[Alert]) -> str:
     if not alerts:
-        return "WX SUMMARY\nNo active alerts for this area."
+        return f"WX SUMMARY — {WX_LOCATION_LABEL}\nNo active alerts for this area."
 
-    lines = ["WX SUMMARY"]
+    lines = [f"WX SUMMARY — {WX_LOCATION_LABEL}"]
     for i, a in enumerate(alerts, start=1):
         lines.append(f"{i}) {a.summary_line()}")
     lines.append("")
@@ -311,15 +321,15 @@ def format_summary(alerts: List[Alert]) -> str:
 
 def format_detail(alerts: List[Alert], n: int) -> str:
     if not alerts:
-        return "WX\nNo active alerts for this area."
+        return f"WX — {WX_LOCATION_LABEL}\nNo active alerts for this area."
 
     if n < 1 or n > len(alerts):
-        return f"WX\nOut of range. Choose 1..{len(alerts)}"
+        return f"WX — {WX_LOCATION_LABEL}\nOut of range. Choose 1..{len(alerts)}"
 
     a = alerts[n - 1]
     parts: List[str] = []
 
-    parts.append(f"WX ALERT ({a.severity})")
+    parts.append(f"WX ALERT ({a.severity}) — {WX_LOCATION_LABEL}")
     parts.append(a.event)
 
     if a.ugc:
@@ -345,7 +355,7 @@ def format_detail(alerts: List[Alert], n: int) -> str:
     return "\n".join(parts).strip()
 
 def format_timer_bulletin(title: str, alerts: List[Alert]) -> str:
-    lines: List[str] = [title]
+    lines: List[str] = [f"{title} — {WX_LOCATION_LABEL}"]
     for a in alerts:
         lines.append(f"- {a.summary_line()}")
     return "\n".join(lines).strip()
@@ -403,7 +413,7 @@ def run_timer_mode(alerts: List[Alert]) -> None:
         responses.append(format_timer_bulletin("WX UPDATED ALERT(S)", upd_alerts))
 
     if cleared_ids:
-        cleared_lines = ["WX CLEARED ALERT(S)"]
+        cleared_lines = [f"WX CLEARED ALERT(S) — {WX_LOCATION_LABEL}"]
         prev_meta: Dict[str, Any] = dict(state.get("meta_by_id") or {})
         for nid in cleared_ids:
             meta = prev_meta.get(nid) or {}
@@ -455,7 +465,7 @@ def main() -> int:
             emit_response("")
             return 0
         # On-demand: show error to requesting user
-        emit_response(f"WX error: failed to fetch alerts ({e})")
+        emit_response(f"WX error — {WX_LOCATION_LABEL}: failed to fetch alerts ({e})")
         return 0
 
     # TIMER mode: no inbound message context

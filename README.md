@@ -112,6 +112,9 @@ Edit these constants near the top of `mm_wx.py`:
 Required:
 - `WX_LAT`
 - `WX_LON`
+- `WX_LOCATION_LABEL` — human-readable city, place, or zip code shown in every alert header (summary,
+  detail, NEW/UPDATED/CLEARED bulletins, help). Without this, alerts on a shared mesh channel or across
+  multiple WX deployments give no clue which location they're for.
 
 Optional:
 - `WX_SEVERITIES_ALLOW`
