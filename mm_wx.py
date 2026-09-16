@@ -21,6 +21,14 @@ B) Auto Responder (on-demand)
 Deployment note:
 - Uses Python standard library only (no pip deps). Works in locked-down containers (PEP 668 safe).
 
+v1.0.6 changes:
+- Filter out NWS TEST/Exercise alerts (CAP `status` != "Actual"). Previously a routine NWS test
+  broadcast (e.g. National Tsunami Warning Center tests) could be announced as a real Extreme-severity
+  warning.
+- Fixed spurious duplicate NEW+CLEARED noise when NWS reissues the same still-active warning under a
+  new feature id with no real change (same event/area/end time) -- now reconciled instead of announced
+  as a fresh alert plus a false "cleared".
+
 v1.0.5 changes:
 - Added WX_LOCATION_LABEL: every alert header (summary, detail, NEW/UPDATED/CLEARED bulletins, help,
   on-demand fetch errors) now shows a human-readable location so alerts are self-identifying on a
@@ -52,7 +60,7 @@ from urllib.error import URLError, HTTPError
 # VERSION
 # =========================
 
-WX_VERSION = "v1.0.5"
+WX_VERSION = "v1.0.6"
 
 
 # =========================
@@ -112,6 +120,7 @@ class Alert:
     severity: str
     urgency: str
     certainty: str
+    status: str  # CAP status: Actual / Exercise / System / Test / Draft
 
     headline: str
     area_desc: str
@@ -141,6 +150,7 @@ class Alert:
             severity=p.get("severity") or "Unknown",
             urgency=p.get("urgency") or "Unknown",
             certainty=p.get("certainty") or "Unknown",
+            status=p.get("status") or "Actual",
             headline=p.get("headline") or "",
             area_desc=p.get("areaDesc") or "",
             description=p.get("description") or "",
@@ -155,6 +165,15 @@ class Alert:
 
     def ends_best(self) -> str:
         return self.ends or self.expires or self.sent or ""
+
+    def content_key(self) -> str:
+        """
+        Identity key that survives NWS reissuing the same warning under a new
+        feature id (nid): same event + area + end time is treated as the same
+        warning, not a fresh one.
+        """
+        base = "|".join([self.event, self.area_desc, self.ends_best()])
+        return hashlib.sha256(base.encode("utf-8")).hexdigest()[:24]
 
     def fingerprint(self) -> str:
         """
@@ -263,6 +282,10 @@ def fetch_alerts(lat: float, lon: float) -> List[Alert]:
 
     out: List[Alert] = []
     for a in alerts:
+        # NWS periodically issues coordinated TEST/Exercise alerts (e.g. National Tsunami
+        # Warning Center tests) through the same feed as real warnings. Never forward these.
+        if a.status != "Actual":
+            continue
         if WX_SEVERITIES_ALLOW and a.severity not in WX_SEVERITIES_ALLOW:
             continue
         if WX_EVENTS_BLOCK and a.event in WX_EVENTS_BLOCK:
@@ -390,12 +413,34 @@ def run_timer_mode(alerts: List[Alert]) -> None:
 
     prev_by_id: Dict[str, str] = dict(state.get("active_by_id") or {})
     prev_ids = set(prev_by_id.keys())
+    prev_meta: Dict[str, Any] = dict(state.get("meta_by_id") or {})
 
     cur_by_id: Dict[str, str] = {a.nid: a.fingerprint() for a in alerts}
     cur_ids = set(cur_by_id.keys())
+    cur_content_key_by_id: Dict[str, str] = {a.nid: a.content_key() for a in alerts}
 
     new_ids = sorted(cur_ids - prev_ids)
     cleared_ids = sorted(prev_ids - cur_ids)
+
+    # NWS sometimes reissues the same still-active warning under a brand-new feature
+    # id (nid) with no meaningful change (same event/area/end time). Reconcile those
+    # so they don't fire a spurious CLEARED+NEW pair for what is really one warning.
+    reconciled_new: set = set()
+    reconciled_cleared: set = set()
+    unmatched_new = list(new_ids)
+    for cleared_nid in cleared_ids:
+        prev_key = (prev_meta.get(cleared_nid) or {}).get("content_key")
+        if not prev_key:
+            continue
+        for new_nid in unmatched_new:
+            if cur_content_key_by_id.get(new_nid) == prev_key:
+                reconciled_new.add(new_nid)
+                reconciled_cleared.add(cleared_nid)
+                unmatched_new.remove(new_nid)
+                break
+
+    new_ids = [n for n in new_ids if n not in reconciled_new]
+    cleared_ids = [n for n in cleared_ids if n not in reconciled_cleared]
 
     updated_ids: List[str] = []
     for nid in sorted(cur_ids & prev_ids):
@@ -414,7 +459,6 @@ def run_timer_mode(alerts: List[Alert]) -> None:
 
     if cleared_ids:
         cleared_lines = [f"WX CLEARED ALERT(S) — {WX_LOCATION_LABEL}"]
-        prev_meta: Dict[str, Any] = dict(state.get("meta_by_id") or {})
         for nid in cleared_ids:
             meta = prev_meta.get(nid) or {}
             ev = meta.get("event") or "Alert"
@@ -424,7 +468,7 @@ def run_timer_mode(alerts: List[Alert]) -> None:
 
     meta_by_id: Dict[str, Any] = {}
     for a in alerts:
-        meta_by_id[a.nid] = {"event": a.event, "severity": a.severity}
+        meta_by_id[a.nid] = {"event": a.event, "severity": a.severity, "content_key": a.content_key()}
 
     save_state(WX_STATE_PATH, {
         "last_run_utc": utc_now_iso(),
