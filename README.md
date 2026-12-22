@@ -13,6 +13,8 @@
 
 # ⛈️ WX (Weather Alerts)
 
+**Website:** [maxhayim.github.io/meshmonitor-mx-weather-alerts](https://maxhayim.github.io/meshmonitor-mx-weather-alerts/)
+
 WX (Weather Alerts) is a [**MeshMonitor**](https://github.com/Yeraze/MeshMonitor) Script Auto Responder that provides NOAA/NWS weather alert bulletins for a configured latitude/longitude over [**Meshtastic**](https://meshtastic.org/), [**MeshCore**](https://meshcore.co.uk/), or any other mesh network MeshMonitor supports.
 
 This repository contains:
