@@ -165,10 +165,28 @@ MeshMonitor can run scripts automatically using **Timer Triggers (Timed Events)*
    - **Name:** `WX (Weather Alerts)`
    - **Schedule:** `*/5 * * * *` (every 5 minutes)
    - **Script:** `mm_wx.py`
-   - **Channel:** `0` (Primary) or any desired channel
+   - **Channel:** your mesh's weather or alerts channel (for example `weather` on Meshtastic or `#weather` on MeshCore), never the default public channel. See [Mesh etiquette](#mesh-etiquette).
    - **Enabled:** On
 5. Click **Add Timer**
 6. Click **Save**
+
+---
+
+## Mesh etiquette
+
+This script follows MeshMonitor's [Bot, Script and Add-on Etiquette](https://meshmonitor.org/features/bot-etiquette).
+
+**Before you turn it on:**
+
+1. **Check with your local mesh group.** Ask whether they want weather alerts on the mesh, and which channel they use for them. Someone may already run the same alerts: join their channel instead of adding a second copy.
+2. **Set up a channel for these alerts** if your mesh doesn't have one, for example `weather` on Meshtastic (no `#`, 11 characters at most) or `#weather` on MeshCore. People who want the alerts add the channel, and everyone else never hears them.
+
+- **What it sends:** one message when the NWS issues, updates or clears an alert for your area, and replies to `!wx` commands.
+- **Length:** each message fits in one packet (200 characters or less). On MeshCore, turn on the timer's **split long messages** option; parts are 120 characters.
+- **Where:** your mesh's weather channel, or answer `!wx` by DM. Never the default public channel (Meshtastic LongFast primary, MeshCore Public) unless your mesh says it's fine.
+- **Timer interval:** every 5 minutes. It checks that often but sends only when an alert changes; most runs send nothing.
+- **Cooldown:** set a cooldown on the `!wx` Auto Responder trigger, preferably per node. Timer Triggers have no cooldown; the dedupe file sends each alert once.
+- **When it has nothing to say** (no new alert, or NWS can't be reached), a timer run sends nothing (`TIMER_SILENT_ON_FETCH_ERROR = True`). A `!wx` command that fails gets one short error reply, only to the person who asked.
 
 ---
 
