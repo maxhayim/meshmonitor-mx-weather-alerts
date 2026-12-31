@@ -131,6 +131,27 @@ Recommended (network resilience / mesh noise control):
 
 ---
 
+## Several areas, channels and networks (v1.1.0)
+
+A timer can tell the script which area to watch, in its **Script arguments** field.
+With no arguments the script uses `WX_LAT` / `WX_LON` / `WX_LOCATION_LABEL` as before.
+
+| Arguments | Area |
+|-----------|------|
+| *(none)* | `WX_LAT`, `WX_LON`, labelled `WX_LOCATION_LABEL` |
+| `--point=25.86,-80.40 --label=33178` | One spot. Use `_` for a space in the label (`--label=Doral_FL`). |
+| `--region=south-fl` | Miami-Dade, Broward, Monroe and Palm Beach counties, plus marine alerts from NWS Miami and NWS Key West. Labelled `South FL`. |
+
+Add your own region to `WX_REGIONS` in `mm_wx.py`: the state, the county FIPS codes NWS tags alerts with (`geocode.SAME`), and the NWS offices whose marine alerts to include.
+
+- **One timer can post to several channels** (MeshMonitor 4.18 and later). Use one timer per area, not one per channel.
+- **Meshtastic and MeshCore** can both run the script. Each area, and each network, keeps its own dedupe file next to `WX_STATE_PATH` (for example `/data/wx_state_efad51ba57d8.json`), so one timer never swallows another's alerts.
+- **First run is quiet.** A new dedupe file records the alerts already active and sends nothing, so adding a timer never posts every current alert at once. Only later changes are announced.
+- **MeshCore** messages are split at 120 characters, because a channel message is 160 bytes including the sender name. Turn on the timer's **split long messages** option.
+- Each channel you add is more airtime for every alert. Check with your local mesh group which channels they want weather alerts on.
+
+---
+
 ## Automatic Alerts (Timer Triggers / Timed Events) — RECOMMENDED
 
 MeshMonitor can run scripts automatically using **Timer Triggers (Timed Events)**. When the timer fires, MeshMonitor executes the script and sends the script output to the configured channel.
@@ -329,7 +350,7 @@ Remove the WX runtime script:
 
 Remove the persistent deduplication state:
 
-    rm -f /data/wx_state.json
+    rm -f /data/wx_state.json /data/wx_state_*.json
 
 Exit the container:
 

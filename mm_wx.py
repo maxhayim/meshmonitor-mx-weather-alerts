@@ -21,6 +21,20 @@ B) Auto Responder (on-demand)
 Deployment note:
 - Uses Python standard library only (no pip deps). Works in locked-down containers (PEP 668 safe).
 
+v1.1.0 changes:
+- One script, several areas: a timer can pass --point=LAT,LON (with --label=TEXT) or
+  --region=south-fl, so each channel gets alerts for its own area. With no arguments it
+  behaves exactly as before (WX_LAT/WX_LON, WX_LOCATION_LABEL).
+- --region=south-fl covers Miami-Dade, Broward, Monroe and Palm Beach counties, plus the
+  coastal waters NWS Miami and NWS Key West issue marine alerts for.
+- Each area, and each network (Meshtastic, or each MeshCore source), keeps its own dedupe
+  file, so a Meshtastic timer and a MeshCore timer no longer swallow each other's alerts.
+  The no-argument Meshtastic run keeps using WX_STATE_PATH.
+- A dedupe file that does not exist yet is created silently: the first run records the
+  alerts already active and sends nothing, so adding a timer never floods a channel.
+- On MeshCore, messages are split at 120 characters (a channel message is 160 bytes,
+  sender name included).
+
 v1.0.6 changes:
 - Filter out NWS TEST/Exercise alerts (CAP `status` != "Actual"). Previously a routine NWS test
   broadcast (e.g. National Tsunami Warning Center tests) could be announced as a real Extreme-severity
@@ -48,6 +62,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -60,7 +75,7 @@ from urllib.error import URLError, HTTPError
 # VERSION
 # =========================
 
-WX_VERSION = "v1.0.6"
+WX_VERSION = "v1.1.0"
 
 
 # =========================
@@ -96,6 +111,20 @@ TIMER_SILENT_ON_FETCH_ERROR = True
 
 # LoRa-friendly chunking
 MAX_LINE_LEN = 180
+# MeshCore channel messages are 160 bytes including "<sender name>: ", so split shorter there.
+MESHCORE_MAX_LINE_LEN = 120
+
+# Region presets for --region=NAME. "same" = county FIPS codes as NWS tags land alerts
+# (geocode.SAME); "marine_senders" = NWS offices whose marine (AM/GM) alerts are included.
+WX_REGIONS: Dict[str, Dict[str, Any]] = {
+    "south-fl": {
+        "label": "South FL",
+        "state": "FL",
+        "same": {"012086", "012011", "012087", "012099"},  # Miami-Dade, Broward, Monroe, Palm Beach
+        "marine_areas": "AM,GM",
+        "marine_senders": {"NWS Miami FL", "NWS Key West FL"},
+    },
+}
 
 # Documentation only (does not control scheduling)
 WX_TIMER_SCHEDULE_NOTE = "*/5 * * * *"
@@ -276,9 +305,29 @@ def http_get_json(url: str) -> Dict[str, Any]:
 def fetch_alerts(lat: float, lon: float) -> List[Alert]:
     url = f"https://api.weather.gov/alerts/active?point={lat},{lon}"
     j = http_get_json(url)
+    return filter_alerts(j.get("features") or [])
 
-    feats = j.get("features") or []
+
+def fetch_region_alerts(region: Dict[str, Any]) -> List[Alert]:
+    """Alerts for a multi-county region: the state's land alerts tagged with one of the
+    region's counties, plus marine alerts from the region's NWS offices."""
+    feats: List[Dict[str, Any]] = []
+    land = http_get_json(f"https://api.weather.gov/alerts/active?area={region['state']}")
+    for f in land.get("features") or []:
+        same = set(((f.get("properties") or {}).get("geocode") or {}).get("SAME") or [])
+        if same & region["same"]:
+            feats.append(f)
+    if region.get("marine_areas"):
+        sea = http_get_json(f"https://api.weather.gov/alerts/active?area={region['marine_areas']}")
+        for f in sea.get("features") or []:
+            if (f.get("properties") or {}).get("senderName") in region["marine_senders"]:
+                feats.append(f)
+    return filter_alerts(feats)
+
+
+def filter_alerts(feats: List[Dict[str, Any]]) -> List[Alert]:
     alerts = [Alert.from_feature(f) for f in feats]
+    seen_ids: set = set()
 
     out: List[Alert] = []
     for a in alerts:
@@ -286,6 +335,9 @@ def fetch_alerts(lat: float, lon: float) -> List[Alert]:
         # Warning Center tests) through the same feed as real warnings. Never forward these.
         if a.status != "Actual":
             continue
+        if a.nid in seen_ids:
+            continue
+        seen_ids.add(a.nid)
         if WX_SEVERITIES_ALLOW and a.severity not in WX_SEVERITIES_ALLOW:
             continue
         if WX_EVENTS_BLOCK and a.event in WX_EVENTS_BLOCK:
@@ -409,6 +461,18 @@ def parse_command(message: str) -> Tuple[str, Optional[int]]:
 # =========================
 
 def run_timer_mode(alerts: List[Alert]) -> None:
+    if not os.path.exists(WX_STATE_PATH):
+        # First run for this area/network: remember what is already active and stay
+        # quiet, so adding a timer never posts every current alert at once.
+        save_state(WX_STATE_PATH, {
+            "last_run_utc": utc_now_iso(),
+            "active_by_id": {a.nid: a.fingerprint() for a in alerts},
+            "meta_by_id": {a.nid: {"event": a.event, "severity": a.severity, "content_key": a.content_key()}
+                           for a in alerts},
+        })
+        emit_response("")
+        return
+
     state = load_state(WX_STATE_PATH)
 
     prev_by_id: Dict[str, str] = dict(state.get("active_by_id") or {})
@@ -497,12 +561,67 @@ def run_timer_mode(alerts: List[Alert]) -> None:
 # Main
 # =========================
 
+def parse_args(argv: List[str]) -> Dict[str, str]:
+    """--point=LAT,LON --label=TEXT --region=NAME (also accepts "--key value")."""
+    out: Dict[str, str] = {}
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg.startswith("--"):
+            key, eq, val = arg[2:].partition("=")
+            if not eq and i + 1 < len(argv) and not argv[i + 1].startswith("--"):
+                val = argv[i + 1]
+                i += 1
+            out[key] = val.strip()
+        i += 1
+    return out
+
+
+def configure(args: Dict[str, str]) -> Tuple[Optional[Dict[str, Any]], float, float]:
+    """Apply arguments and the network to the globals. Returns (region, lat, lon)."""
+    global WX_LOCATION_LABEL, WX_STATE_PATH, MAX_LINE_LEN
+
+    region: Optional[Dict[str, Any]] = None
+    lat, lon = WX_LAT, WX_LON
+    scope = ""
+    if args.get("region"):
+        name = args["region"].lower()
+        if name not in WX_REGIONS:
+            raise ValueError(f"unknown region '{args['region']}' (known: {', '.join(sorted(WX_REGIONS))})")
+        region = WX_REGIONS[name]
+        WX_LOCATION_LABEL = region["label"]
+        scope = "region:" + name
+    elif args.get("point"):
+        la, _, lo = args["point"].partition(",")
+        lat, lon = float(la), float(lo)
+        scope = f"point:{lat:.4f},{lon:.4f}"
+    if args.get("label"):
+        WX_LOCATION_LABEL = args["label"].replace("_", " ")
+
+    meshcore_source = (os.environ.get("MESHCORE_SOURCE_ID") or "").strip()
+    if meshcore_source:
+        MAX_LINE_LEN = MESHCORE_MAX_LINE_LEN
+    if scope or meshcore_source:
+        # Own dedupe file per area and network. The plain Meshtastic run keeps WX_STATE_PATH.
+        key = hashlib.sha1(f"{scope}|{meshcore_source or 'meshtastic'}".encode("utf-8")).hexdigest()[:12]
+        base, ext = os.path.splitext(WX_STATE_PATH)
+        WX_STATE_PATH = f"{base}_{key}{ext or '.json'}"
+    return region, lat, lon
+
+
 def main() -> int:
     msg = (os.environ.get("MESSAGE") or "").strip()
     is_timer = not bool(msg)
 
     try:
-        alerts = fetch_alerts(WX_LAT, WX_LON)
+        region, lat, lon = configure(parse_args(sys.argv[1:]))
+    except ValueError as e:
+        emit_response("" if is_timer else f"WX config error: {e}")
+        print(f"WX config error: {e}", file=sys.stderr)
+        return 1
+
+    try:
+        alerts = fetch_region_alerts(region) if region else fetch_alerts(lat, lon)
     except Exception as e:
         # Timer mode: optionally stay silent to avoid spamming the mesh on transient outages
         if is_timer and TIMER_SILENT_ON_FETCH_ERROR:
